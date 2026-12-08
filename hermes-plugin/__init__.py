@@ -122,11 +122,11 @@ def strip_tags(text: str) -> str:
 def explain(outcome: str, tag: str) -> str | None:
     """A plain sentence for every outcome that needs the operator's attention."""
     if outcome == 'no-token':
-        return ('%s: no Telegram bot token, so no sticker was sent. Put TELEGRAM_BOT_TOKEN (the '
-                'token your Hermes Telegram gateway already uses) in ~/.hermes/.env.' % NAME)
+        return ('%s: no Telegram bot token, so no sticker was sent. Give Hermes '
+                'the TELEGRAM_BOT_TOKEN your Telegram gateway uses (hermes plugins config %s).' % (NAME, NAME))
     if outcome == 'no-chat':
         return ('%s: no chat to send the sticker to. Set TELEGRAM_HOME_CHANNEL or '
-                'TELEGRAM_ALLOWED_USERS in ~/.hermes/.env (or the chat setting).' % NAME)
+                'TELEGRAM_ALLOWED_USERS for your Telegram gateway (or the chat setting).' % NAME)
     if outcome.startswith('no-such-set'):
         return ('%s: %s. Check the set setting (speedy, bit, mochi, or the part after '
                 't.me/addstickers/).' % (NAME, outcome.partition(': ')[2]))
@@ -142,9 +142,11 @@ def explain(outcome: str, tag: str) -> str | None:
 
 
 def register(ctx):
-    sender.use_config(ctx.get_config)
     ctx.register_hook('pre_llm_call', on_pre_llm_call)
     ctx.register_hook('transform_llm_output', on_transform_llm_output)
+    # ctx.get_config reads the settings of whichever agent is active at the moment of the call, so
+    # one reader serves every agent in the process.
+    sender.use_config(getattr(ctx, 'get_config', None))
     problems = []
     if not sender.secret('TELEGRAM_BOT_TOKEN'):
         problems.append('no TELEGRAM_BOT_TOKEN')

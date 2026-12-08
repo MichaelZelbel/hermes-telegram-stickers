@@ -12,8 +12,11 @@ Standard library only, so dropping the folder into ~/.hermes/plugins/ is the who
 from __future__ import annotations
 
 import json
+import logging
 import urllib.error
 import urllib.request
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_API = 'https://api.telegram.org'
 TIMEOUT = 5  # seconds per Telegram call; a sticker must never hold up a reply for long
@@ -47,6 +50,17 @@ def use_config(get_config) -> None:
     _config = get_config
 
 
+_config_warned = False
+
+
+def _warn_config_once(exc) -> None:
+    global _config_warned
+    if not _config_warned:
+        _config_warned = True
+        logger.warning('hermes-telegram-stickers: could not read the plugin settings (%s); using '
+                       'the defaults and any STICKERS_* environment settings.', exc)
+
+
 def secret(name: str) -> str:
     """A value Hermes holds for this agent (the bot token, the gateway's chat ids), read the way
     Hermes asks plugins to read credentials: agent.secret_scope.get_secret. It honours the active
@@ -64,7 +78,8 @@ def setting(name: str, default: str = '') -> str:
     if key and _config:
         try:
             value = _config(key, '')
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            _warn_config_once(exc)
             value = ''
         value = ('' if value is None else str(value)).strip()
         if value:

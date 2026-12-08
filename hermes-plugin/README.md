@@ -74,7 +74,8 @@ setting you have left empty above, so nothing needs to change. Move them when yo
 - **Network:** it calls only the Telegram Bot API, `https://api.telegram.org` or your `api_base`,
   with your bot's token: `getStickerSet` once per set (the ids are kept in memory) and
   `sendSticker` for each tag. Each call times out after 5 seconds.
-- **Files:** it reads nothing outside its own folder and writes no files.
+- **Files:** it reads nothing outside its own folder and writes no files of its own (Python keeps
+  its usual `__pycache__` next to the code).
 - **Hooks:** `pre_llm_call` only notes which Telegram user a turn answers, and adds nothing to
   the prompt. `transform_llm_output` sends the sticker and removes the tags from the reply.
 - **Secrets:** it needs `TELEGRAM_BOT_TOKEN` (and reads the gateway's chat ids), through Hermes.

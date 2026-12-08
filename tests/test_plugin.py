@@ -226,9 +226,24 @@ class PluginTest(unittest.TestCase):
         del os.environ['TELEGRAM_BOT_TOKEN']
         with open(os.path.join(self.home.name, '.env'), 'w', encoding='utf-8') as fh:
             fh.write('# hermes\nTELEGRAM_BOT_TOKEN="%s"\n' % TOKEN)
-        with self.assertLogs(level=logging.WARNING):
+        with self.assertLogs(level=logging.WARNING) as logs:
             self.reply('ok [[sticker:done]]')
+        self.assertIn('no Telegram bot token', chr(10).join(logs.output))
         self.assertEqual(self.tg.calls, [])
+
+    def test_a_ctx_without_get_config_still_loads_the_hooks(self):
+        class Bare:
+            def __init__(self):
+                self.hooks = {}
+
+            def register_hook(self, name, callback):
+                self.hooks[name] = callback
+
+        ctx = Bare()
+        self.plugin.register(ctx)
+        self.assertEqual(sorted(ctx.hooks), ['pre_llm_call', 'transform_llm_output'])
+        self.reply('ok [[sticker:done]]')   # the legacy environment names still apply
+        self.assertEqual(len(self.sent()), 1)
 
     def test_settings_come_from_the_plugin_config(self):
         for name in ('STICKERS_SET', 'STICKERS_API_BASE'):
