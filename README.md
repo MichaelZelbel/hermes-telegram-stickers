@@ -99,8 +99,9 @@ Then tell your agent when to use them, for example in `~/.hermes/SOUL.md`:
 > When you need my yes on something, end it with `[[sticker:copy]]`.
 
 The plugin sends the sticker through your own bot and removes the tag, so you only see the
-sticker and the words. To use Bit or Mochi instead of Speedy, put `STICKERS_SET=bit` or
-`STICKERS_SET=mochi` in `~/.hermes/.env`. Settings and details:
+sticker and the words. To use Bit or Mochi instead of Speedy, run
+`hermes plugins config hermes-telegram-stickers` and set the sticker set to `bit` or `mochi`.
+The plugin needs Hermes 0.21.7 or newer. Settings and details:
 [hermes-plugin/README.md](hermes-plugin/README.md).
 
 ## The tags

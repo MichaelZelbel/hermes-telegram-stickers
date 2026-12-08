@@ -29,6 +29,18 @@ sys.path.insert(0, os.path.join(ROOT, 'scripts'))
 import pack  # noqa: E402
 from mock_telegram import MockTelegram  # noqa: E402
 
+try:
+    import agent.secret_scope  # noqa: F401 - Hermes's own, where Hermes is installed
+except ImportError:
+    # Without Hermes, stand in for the one function the plugin reads secrets through.
+    import types
+    _agent = types.ModuleType('agent')
+    _scope = types.ModuleType('agent.secret_scope')
+    _scope.get_secret = lambda name, default=None: os.environ.get(name, default)
+    _agent.secret_scope = _scope
+    sys.modules['agent'] = _agent
+    sys.modules['agent.secret_scope'] = _scope
+
 # The plugin's warnings are checked with assertLogs; keep them out of the test output otherwise.
 logging.getLogger().addHandler(logging.NullHandler())
 
@@ -62,8 +74,12 @@ def load_plugin():
 
 
 class FakeContext:
-    def __init__(self):
+    def __init__(self, config=None):
         self.hooks = {}
+        self.config = config or {}
+
+    def get_config(self, key, default=None):
+        return self.config.get(key, default)
 
     def register_hook(self, name, callback):
         self.hooks.setdefault(name, []).append(callback)
@@ -205,12 +221,33 @@ class PluginTest(unittest.TestCase):
             load_plugin().register(FakeContext())
         self.assertIn('no TELEGRAM_BOT_TOKEN', '\n'.join(logs.output))
 
-    def test_token_from_hermes_dotenv_when_not_in_environment(self):
+    def test_never_reads_the_dotenv_file_itself(self):
+        # Hermes puts .env values where plugins may read them; the plugin does not open the file.
         del os.environ['TELEGRAM_BOT_TOKEN']
         with open(os.path.join(self.home.name, '.env'), 'w', encoding='utf-8') as fh:
             fh.write('# hermes\nTELEGRAM_BOT_TOKEN="%s"\n' % TOKEN)
+        with self.assertLogs(level=logging.WARNING):
+            self.reply('ok [[sticker:done]]')
+        self.assertEqual(self.tg.calls, [])
+
+    def test_settings_come_from_the_plugin_config(self):
+        for name in ('STICKERS_SET', 'STICKERS_API_BASE'):
+            del os.environ[name]
+        self.ctx.config.update({'set': BIT, 'api_base': self.base, 'chat': '-100777'})
+        self.plugin.register(self.ctx)
         self.reply('ok [[sticker:done]]')
-        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.sent()[0]['params']['chat_id'], '-100777')
+        self.assertEqual(self.sent()[0]['params']['sticker'], self.tg.file_id(TOKEN, BIT, 5))
+
+    def test_config_beats_the_legacy_environment_name(self):
+        self.ctx.config['set'] = BIT   # the environment still says SET (speedy)
+        self.reply('ok [[sticker:done]]')
+        self.assertEqual(self.sent()[0]['params']['sticker'], self.tg.file_id(TOKEN, BIT, 5))
+
+    def test_empty_config_falls_back_to_the_legacy_environment_name(self):
+        self.ctx.config['set'] = '  '
+        self.reply('ok [[sticker:done]]')
+        self.assertEqual(self.sent()[0]['params']['sticker'], self.tg.file_id(TOKEN, SET, 5))
 
     def test_falls_back_to_first_allowed_user(self):
         del os.environ['TELEGRAM_HOME_CHANNEL']

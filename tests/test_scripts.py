@@ -37,8 +37,8 @@ SECOND = {'onit': '⏳', 'note': '\U0001F305', 'copy': '❓', 'fix': '\U0001F6E0
           'found': '\U0001F4A1', 'oops': '\U0001F648', 'party': '\U0001F973',
           'thanks': '\U0001F49B', 'morning': '\U0001F304', 'night': '⭐'}
 TODAY_SECOND = {'speedy': '\U0001F47B', 'bit': '\U0001F916', 'mochi': '\U0001F431'}
-TITLES = {'speedy': 'Speedy · Godspeed Mission Control', 'bit': 'Bit · pixel robot',
-          'mochi': 'Mochi · ink doodle cat'}
+TITLES = {'speedy': 'Speedy · Godspeed Mission Control', 'bit': 'Bit · pixel robot · Godspeed Mission Control',
+          'mochi': 'Mochi · ink doodle cat · Godspeed Mission Control'}
 # The emoji lists the live Speedy set had before this repository grew to 15 tags.
 LIVE_SPEEDY = [[FIRST[t], TODAY_SECOND['speedy'] if t == 'today' else SECOND[t]] for t in TAGS[:7]]
 LIVE_SPEEDY[6] = [FIRST['quiet'], FIRST['night']]  # quiet carried the moon then

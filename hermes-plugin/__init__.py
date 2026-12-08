@@ -5,18 +5,24 @@ The agent ends a reply with a tag such as [[sticker:done]]. Just before the repl
 plugin sends the matching sticker through your Telegram bot and removes the tag, so the person
 sees the sticker and the words, never the tag.
 
-Install and setup: README.md next to this file. Settings, all optional, read from the
-environment or from ~/.hermes/.env:
+Install and setup: README.md next to this file. Settings, all optional, set with
+`hermes plugins config hermes-telegram-stickers` (kept under plugins.entries.<id>.settings in
+config.yaml). Versions before 2.1 read them from the environment; those STICKERS_* names still work
+when the setting is empty.
 
-  STICKERS_SET        Which stickers: speedy (the default), bit, mochi, or the name of any
-                      Telegram sticker set (the part after t.me/addstickers/).
-  STICKERS_TAGS       Your own tags for your own set: "yay=🎉,hmm=🤔". Replaces the built-in
-                      tags below.
-  STICKERS_PLATFORMS  Where a tag sends a sticker. Default "telegram". On every other platform
-                      the tag is only removed.
-  STICKERS_CHAT       Always send to this chat id instead of the chat being answered.
-  STICKERS_API_BASE   Bot API address. Default https://api.telegram.org (change it for a
-                      self-hosted Bot API server, or for testing).
+  set        Which stickers: speedy (the default), bit, mochi, or the name of any Telegram
+             sticker set (the part after t.me/addstickers/).      (legacy: STICKERS_SET)
+  tags       Your own tags for your own set: "yay=🎉,hmm=🤔". Replaces the built-in tags below.
+                                                                    (legacy: STICKERS_TAGS)
+  platforms  Where a tag sends a sticker. Default "telegram". On every other platform the tag
+             is only removed.                                       (legacy: STICKERS_PLATFORMS)
+  chat       Always send to this chat id instead of the chat being answered.
+                                                                    (legacy: STICKERS_CHAT)
+  api_base   Bot API address. Default https://api.telegram.org (change it for a self-hosted Bot
+             API server, or for testing).                           (legacy: STICKERS_API_BASE)
+
+The bot token is the TELEGRAM_BOT_TOKEN the Hermes Telegram gateway already holds. It is read through
+Hermes (agent.secret_scope.get_secret); the plugin never opens a .env file.
 """
 from __future__ import annotations
 
@@ -120,9 +126,9 @@ def explain(outcome: str, tag: str) -> str | None:
                 'token your Hermes Telegram gateway already uses) in ~/.hermes/.env.' % NAME)
     if outcome == 'no-chat':
         return ('%s: no chat to send the sticker to. Set TELEGRAM_HOME_CHANNEL or '
-                'TELEGRAM_ALLOWED_USERS in ~/.hermes/.env (or STICKERS_CHAT).' % NAME)
+                'TELEGRAM_ALLOWED_USERS in ~/.hermes/.env (or the chat setting).' % NAME)
     if outcome.startswith('no-such-set'):
-        return ('%s: %s. Check STICKERS_SET (speedy, bit, mochi, or the part after '
+        return ('%s: %s. Check the set setting (speedy, bit, mochi, or the part after '
                 't.me/addstickers/).' % (NAME, outcome.partition(': ')[2]))
     if outcome == 'no-such-sticker':
         return ('%s: set %r has no sticker whose first emoji is the one for tag %r, so none was '
@@ -136,13 +142,14 @@ def explain(outcome: str, tag: str) -> str | None:
 
 
 def register(ctx):
+    sender.use_config(ctx.get_config)
     ctx.register_hook('pre_llm_call', on_pre_llm_call)
     ctx.register_hook('transform_llm_output', on_transform_llm_output)
     problems = []
-    if not sender.setting('TELEGRAM_BOT_TOKEN'):
+    if not sender.secret('TELEGRAM_BOT_TOKEN'):
         problems.append('no TELEGRAM_BOT_TOKEN')
     if unpublished():
-        problems.append('the %s set is not published yet (pick another with STICKERS_SET)' % chosen())
+        problems.append('the %s set is not published yet (pick another with the set setting)' % chosen())
     if problems:
         logger.warning('%s: loaded, but stickers will not send yet: %s.', NAME, '; '.join(problems))
     else:
@@ -180,8 +187,8 @@ def on_transform_llm_output(response_text: str = '', platform: str = '', session
             if '*' in platforms or (platform or '').lower() in platforms:
                 if unpublished():
                     _warn_once('unpublished', '%s: the %s set is not published yet, so no sticker '
-                               'was sent. Pick another with STICKERS_SET in ~/.hermes/.env.',
-                               NAME, chosen())
+                               'was sent. Pick another with the set setting (hermes plugins config %s).',
+                               NAME, chosen(), NAME)
                 else:
                     outcome = sender.send(sticker_set(), known[wanted],
                                           person=_people.get(str(session_id), ''))

@@ -7,7 +7,7 @@ words, never the tag.
 
 ## Install
 
-You need a Hermes gateway that already talks to you on Telegram.
+You need Hermes 0.21.7 or newer (tested on 0.21.7 and 1.0.0), with a gateway that already talks to you on Telegram.
 
 ```sh
 hermes plugins install MichaelZelbel/hermes-telegram-stickers/hermes-plugin --enable
@@ -40,9 +40,10 @@ Every tag and what it means is listed in the [main README](../README.md#the-tags
   someone else's bot would not work.
 - It matches a tag to the sticker whose first emoji is that tag's emoji, and to nothing else. If
   two stickers in a set have the same first emoji, it sends neither.
-- It uses the `TELEGRAM_BOT_TOKEN` your Telegram gateway already has in `~/.hermes/.env`. If no
-  chat is known, it falls back to `TELEGRAM_HOME_CHANNEL`, then to the first user in
-  `TELEGRAM_ALLOWED_USERS`.
+- It uses the `TELEGRAM_BOT_TOKEN` your Telegram gateway already has. It asks Hermes for the
+  token (`agent.secret_scope.get_secret`) and never opens a `.env` file itself. If no chat is
+  known, it falls back to `TELEGRAM_HOME_CHANNEL`, then to the first user in
+  `TELEGRAM_ALLOWED_USERS`, both also read through Hermes.
 - If something is missing (no token, no chat, a set that does not exist), the reply still goes
   out without the tag, and the gateway log says in one sentence what to fix.
 - With streaming switched on, the tag can show for a moment until Hermes replaces the message
@@ -50,18 +51,35 @@ Every tag and what it means is listed in the [main README](../README.md#the-tags
 
 ## Settings
 
-All optional. Put them in `~/.hermes/.env` and restart the gateway.
+All optional. Run `hermes plugins config hermes-telegram-stickers`, change what you want, and
+restart the gateway. (Or set them in `config.yaml` under
+`plugins.entries.hermes-telegram-stickers.settings`.)
 
-- `STICKERS_SET`: which stickers to send. `speedy` (the default), `bit`, `mochi`, or the name of
-  any Telegram sticker set, the part after `t.me/addstickers/`.
-- `STICKERS_TAGS`: your own tags for your own set, as `tag=emoji` pairs:
-  `STICKERS_TAGS=yay=🎉,hmm=🤔`. Each emoji must be the first emoji of that sticker in the set.
-  This replaces the built-in tags.
-- `STICKERS_PLATFORMS`: where a tag sends a sticker. Default `telegram`. Add `cron` if your
-  scheduled jobs deliver to Telegram, or use `*` for everywhere.
-- `STICKERS_CHAT`: always send stickers to this chat id.
-- `STICKERS_API_BASE`: the Bot API address, if you run your own Bot API server. Default
+- `set`: which stickers to send. `speedy` (the default), `bit`, `mochi`, or the name of any
+  Telegram sticker set, the part after `t.me/addstickers/`.
+- `tags`: your own tags for your own set, as `tag=emoji` pairs: `yay=🎉,hmm=🤔`. Each emoji must
+  be the first emoji of that sticker in the set. This replaces the built-in tags.
+- `platforms`: where a tag sends a sticker. Default `telegram`. Add `cron` if your scheduled jobs
+  deliver to Telegram, or use `*` for everywhere.
+- `chat`: always send stickers to this chat id.
+- `api_base`: the Bot API address, if you run your own Bot API server. Default
   `https://api.telegram.org`.
+
+Coming from version 2.0? You set these as `STICKERS_SET`, `STICKERS_TAGS`, `STICKERS_PLATFORMS`,
+`STICKERS_CHAT` and `STICKERS_API_BASE` in `~/.hermes/.env`. Those still work, but only for a
+setting you have left empty above, so nothing needs to change. Move them when you like.
+
+## What to know before you install it
+
+- **Network:** it calls only the Telegram Bot API, `https://api.telegram.org` or your `api_base`,
+  with your bot's token: `getStickerSet` once per set (the ids are kept in memory) and
+  `sendSticker` for each tag. Each call times out after 5 seconds.
+- **Files:** it reads nothing outside its own folder and writes no files.
+- **Hooks:** `pre_llm_call` only notes which Telegram user a turn answers, and adds nothing to
+  the prompt. `transform_llm_output` sends the sticker and removes the tags from the reply.
+- **Secrets:** it needs `TELEGRAM_BOT_TOKEN` (and reads the gateway's chat ids), through Hermes.
+  The token goes only to the Bot API address above and is left out of every log line.
+- **No** shell commands, background processes, telemetry or self-update.
 
 ## Tests
 

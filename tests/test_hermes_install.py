@@ -36,10 +36,18 @@ sys.path.insert(0, HERE)
 from mock_llm import MockLLM  # noqa: E402
 from mock_telegram import MockTelegram  # noqa: E402
 
-HERMES = (os.environ.get('HERMES_BIN')
-          or (os.path.join(os.path.dirname(sys.executable), 'hermes')
-              if os.path.exists(os.path.join(os.path.dirname(sys.executable), 'hermes')) else None)
-          or shutil.which('hermes'))
+
+def _hermes_next_to_python():
+    # The `hermes` command that belongs to this Python (Scripts\hermes.exe on Windows), so the
+    # test never runs some other Hermes that happens to be on the PATH.
+    for name in ('hermes', 'hermes.exe'):
+        path = os.path.join(os.path.dirname(sys.executable), name)
+        if os.path.exists(path):
+            return path
+    return None
+
+
+HERMES = os.environ.get('HERMES_BIN') or _hermes_next_to_python() or shutil.which('hermes')
 HAVE_HERMES = bool(HERMES) and importlib.util.find_spec('hermes_cli') is not None
 
 TOKEN = '111111:test-operator-token'
@@ -142,7 +150,12 @@ class HermesInstallTest(unittest.TestCase):
                 'STICKERS_SET': SET, 'STICKERS_API_BASE': cls.tg_base}
 
     def probe(self):
-        r = subprocess.run([sys.executable, '-c', LOADER_PROBE], cwd=self.tmp.name, env=self.env(),
+        # A real Hermes process puts the home's .env into its environment before plugins run; the
+        # plugin itself never opens that file. The probe is a bare Python, so it does the same.
+        env = self.env()
+        with open(os.path.join(self.home, '.env'), encoding='utf-8') as fh:
+            env.update(line.strip().split('=', 1) for line in fh if '=' in line)
+        r = subprocess.run([sys.executable, '-c', LOADER_PROBE], cwd=self.tmp.name, env=env,
                            capture_output=True, text=True, encoding='utf-8', timeout=600)
         line = next((l for l in r.stdout.splitlines() if l.startswith('PROBE ')), None)
         self.assertIsNotNone(line, r.stdout[-2000:] + r.stderr[-2000:])

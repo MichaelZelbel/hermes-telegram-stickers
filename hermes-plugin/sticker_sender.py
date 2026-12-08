@@ -12,7 +12,6 @@ Standard library only, so dropping the folder into ~/.hermes/plugins/ is the who
 from __future__ import annotations
 
 import json
-import os
 import urllib.error
 import urllib.request
 
@@ -28,36 +27,49 @@ def _plain(emoji: str) -> str:
     return (emoji or '').replace('\ufe0f', '').strip()
 
 
-def hermes_home() -> str:
-    home = os.environ.get('HERMES_HOME', '').strip()
-    if home:
-        return home
-    # <HERMES_HOME>/plugins/<this plugin>/sticker_sender.py
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# The plugin's own settings. Each has a key in the plugin's config (plugins.entries.<id>.settings in
+# config.yaml, edited with `hermes plugins config hermes-telegram-stickers`) and a legacy name that
+# earlier versions read from the environment. The config wins; the legacy name still works.
+CONFIG_KEYS = {
+    'STICKERS_SET': 'set',
+    'STICKERS_TAGS': 'tags',
+    'STICKERS_PLATFORMS': 'platforms',
+    'STICKERS_CHAT': 'chat',
+    'STICKERS_API_BASE': 'api_base',
+}
+
+_config = None  # ctx.get_config of this plugin, set by use_config() when Hermes registers it
 
 
-def _from_dotenv(names):
-    """Values from <HERMES_HOME>/.env, for the rare host that did not load it into the env."""
-    found = {}
+def use_config(get_config) -> None:
+    """Remember the plugin's config reader (ctx.get_config)."""
+    global _config
+    _config = get_config
+
+
+def secret(name: str) -> str:
+    """A value Hermes holds for this agent (the bot token, the gateway's chat ids), read the way
+    Hermes asks plugins to read credentials: agent.secret_scope.get_secret. It honours the active
+    agent and the process environment; this plugin never opens a .env file itself."""
     try:
-        with open(os.path.join(hermes_home(), '.env'), encoding='utf-8') as fh:
-            for line in fh:
-                key, sep, value = line.strip().partition('=')
-                key = key.strip()
-                if key.startswith('export '):
-                    key = key[len('export '):].strip()
-                if sep and key in names and key not in found:
-                    found[key] = value.strip().strip('"\'')
-    except OSError:
-        pass
-    return found
+        from agent.secret_scope import get_secret
+        return (get_secret(name) or '').strip()
+    except Exception:  # noqa: BLE001 - no Hermes secret scope here, or none active for this call
+        return ''
 
 
 def setting(name: str, default: str = '') -> str:
-    value = os.environ.get(name, '').strip()
-    if value:
-        return value
-    return _from_dotenv({name}).get(name, default) or default
+    """One of the plugin's own settings: its config key, else the legacy STICKERS_* name."""
+    key = CONFIG_KEYS.get(name)
+    if key and _config:
+        try:
+            value = _config(key, '')
+        except Exception:  # noqa: BLE001
+            value = ''
+        value = ('' if value is None else str(value)).strip()
+        if value:
+            return value
+    return secret(name) or default
 
 
 def _session_chat():
@@ -88,11 +100,11 @@ def target_chat(person: str = ''):
         return chat, thread
     if person and person.lstrip('-').isdigit():
         return person, ''
-    home = setting('TELEGRAM_HOME_CHANNEL')
+    home = secret('TELEGRAM_HOME_CHANNEL')
     if home:
-        return home, setting('TELEGRAM_HOME_CHANNEL_THREAD_ID')
+        return home, secret('TELEGRAM_HOME_CHANNEL_THREAD_ID')
     # The first entry that is a chat id (the list may also hold "*" or usernames).
-    allowed = [a.strip() for a in setting('TELEGRAM_ALLOWED_USERS').split(',')]
+    allowed = [a.strip() for a in secret('TELEGRAM_ALLOWED_USERS').split(',')]
     first = next((a for a in allowed if a.lstrip('-').isdigit()), '')
     return first, ''
 
@@ -138,7 +150,7 @@ def send(set_name: str, emoji: str, person: str = '') -> str:
     """Send the sticker carrying `emoji` from `set_name`, silently. Returns a short outcome
     ('sent', 'no-token', 'no-chat', 'no-such-set: ...', 'no-such-sticker', 'ambiguous',
     'refused: ...', 'failed: ...'); never raises and never includes the bot token."""
-    token = setting('TELEGRAM_BOT_TOKEN')
+    token = secret('TELEGRAM_BOT_TOKEN')
     if not token:
         return 'no-token'
     chat, thread = target_chat(person)

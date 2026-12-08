@@ -1,8 +1,12 @@
 name: hermes-telegram-stickers
-version: "2.0.0"
+version: "2.1.0"
 description: "Your agent ends a reply with a sticker tag such as sticker:done, and the person gets a Telegram sticker instead of the tag."
 author: hermes-telegram-stickers (https://github.com/MichaelZelbel/hermes-telegram-stickers)
+homepage: https://github.com/MichaelZelbel/hermes-telegram-stickers
+license: CC0-1.0
+tags: [telegram, stickers, gateway]
 kind: standalone
+requires_hermes: ">=0.21.7"
 provides_hooks:
   - pre_llm_call
   - transform_llm_output
@@ -11,3 +15,24 @@ requires_env:
     description: "your Telegram bot's token, the same one the Hermes Telegram gateway uses"
     url: "https://t.me/BotFather"
     secret: true
+config_schema:
+  set:
+    type: str
+    label: "Sticker set"
+    description: "speedy (the default), bit, mochi, or the name of any Telegram sticker set (the part after t.me/addstickers/). Empty means speedy."
+  tags:
+    type: str
+    label: "Your own tags"
+    description: "Your own tags for your own set, as tag=emoji pairs: yay=🎉,hmm=🤔. Each emoji must be the first emoji of that sticker. Empty keeps the built-in tags."
+  platforms:
+    type: str
+    label: "Platforms"
+    description: "Where a tag sends a sticker, comma separated. Empty means telegram. Add cron if scheduled jobs deliver to Telegram, or use * for everywhere."
+  chat:
+    type: str
+    label: "Fixed chat id"
+    description: "Always send stickers to this Telegram chat id instead of the chat being answered. Empty means the chat being answered."
+  api_base:
+    type: str
+    label: "Bot API address"
+    description: "Only for a self-hosted Bot API server. Empty means https://api.telegram.org."
