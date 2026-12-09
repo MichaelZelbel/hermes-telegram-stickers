@@ -22,6 +22,8 @@ draws the same moments in its own style.
    }
    ```
 
+   - `file` is a plain file name in the pack folder: letters, digits, `.`, `_` or `-`, ending in
+     `.png`, no folders.
    - `pose` is the tag, as in `[[sticker:today]]`. List the stickers in the order
      `pack.py tags` prints.
    - `emoji` is a list of 1 to 20 emoji. The first one must be the tag's emoji, because that is

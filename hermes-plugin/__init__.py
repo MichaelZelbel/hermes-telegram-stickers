@@ -15,7 +15,7 @@ when the setting is empty.
   tags       Your own tags for your own set: "yay=🎉,hmm=🤔". Replaces the built-in tags below.
                                                                     (legacy: STICKERS_TAGS)
   platforms  Where a tag sends a sticker. Default "telegram". On every other platform the tag
-             is only removed.                                       (legacy: STICKERS_PLATFORMS)
+             is only removed. A list in config.yaml works too: [telegram, cron].                                       (legacy: STICKERS_PLATFORMS)
   chat       Always send to this chat id instead of the chat being answered.
                                                                     (legacy: STICKERS_CHAT)
   api_base   Bot API address. Default https://api.telegram.org (change it for a self-hosted Bot
@@ -83,6 +83,11 @@ def _warn_once(key: str, message: str, *args) -> None:
         logger.warning(message, *args)
 
 
+def _warn_insecure(base: str) -> None:
+    _warn_once('insecure:' + base, 'api_base %s is plain http to another machine, so your bot token '
+               'travels unencrypted; use https or a server on this machine.', base)
+
+
 def chosen() -> str:
     return sender.setting('STICKERS_SET', DEFAULT).strip()
 
@@ -101,10 +106,25 @@ def tags() -> dict:
     if not custom:
         return dict(TAGS)
     out = {}
+    unreadable = []
     for pair in custom.split(','):
+        if not pair.strip():
+            continue
         name, sep, emoji = pair.partition('=')
-        if sep and name.strip() and emoji.strip():
-            out[name.strip().lower()] = emoji.strip()
+        name = name.strip()
+        if sep and emoji.strip() and re.fullmatch(r'[A-Za-z0-9_-]+', name):
+            out[name.lower()] = emoji.strip()
+        else:
+            unreadable.append(pair.strip())
+    if unreadable:
+        _warn_once('tags-unreadable:' + custom,
+                   '%s: the tags setting has parts that are not "tag=emoji" with a tag of letters, '
+                   'digits, "_" or "-", so they are ignored: %s', NAME, ', '.join(unreadable))
+    if not out:
+        _warn_once('tags-none:' + custom,
+                   '%s: the tags setting has no usable tag, so every sticker tag will be removed '
+                   'without sending a sticker. Write it as tag=emoji pairs, for example yay=%s.',
+                   NAME, '\U0001F389')
     return out
 
 
@@ -113,10 +133,59 @@ def send_platforms() -> set:
     return {p.strip().lower() for p in raw.split(',') if p.strip()}
 
 
+FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+
+
+def _lines(text: str):
+    """The reply line by line as (line, inside a fenced code block). A line of up to 3 spaces and
+    then ``` or ~~~ opens a fence (the line itself counts as inside); the same mark alone on a line
+    closes it. What sits in a fence is code the agent shows, not an instruction to this plugin."""
+    fence = None
+    for line in text.split('\n'):
+        mark = FENCE_RE.match(line)
+        if fence is None:
+            if mark:
+                fence = mark.group(1)[0]
+                yield line, True
+            else:
+                yield line, False
+        else:
+            yield line, True
+            if mark and mark.group(1)[0] == fence and not line.strip().strip(fence):
+                fence = None
+
+
+def find_tags(text: str) -> list:
+    """The tag names in the reply, lower case, in order, leaving out any in a fenced code block."""
+    return [m.lower() for line, fenced in _lines(text) if not fenced for m in TAG_RE.findall(line)]
+
+
 def strip_tags(text: str) -> str:
-    cleaned = TAG_RE.sub('', text)
-    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
-    return cleaned.strip()
+    """The reply without its tags. Tidies only where a tag was removed: a line that held nothing
+    else goes, and the blank lines around it shrink to one; everything else, including fenced code
+    and any deliberate spacing, stays exactly as written."""
+    kept = []
+    after_dropped = False  # a tag-only line was just dropped and the last kept line is blank
+    for line, fenced in _lines(text):
+        if fenced:
+            kept.append(line)
+            after_dropped = False
+            continue
+        cleaned = TAG_RE.sub('', line)
+        if cleaned != line:
+            if not cleaned.strip():
+                after_dropped = bool(kept) and not kept[-1].strip()
+                continue
+            if not line[:TAG_RE.search(line).start()].strip():
+                cleaned = cleaned.lstrip(' \t')  # the tag stood first: drop the space it leaves
+            kept.append(cleaned)
+            after_dropped = False
+            continue
+        if after_dropped and not line.strip():
+            continue
+        after_dropped = False
+        kept.append(line)
+    return '\n'.join(kept).strip()
 
 
 def explain(outcome: str, tag: str) -> str | None:
@@ -127,6 +196,9 @@ def explain(outcome: str, tag: str) -> str | None:
     if outcome == 'no-chat':
         return ('%s: no chat to send the sticker to. Set TELEGRAM_HOME_CHANNEL or '
                 'TELEGRAM_ALLOWED_USERS for your Telegram gateway (or the chat setting).' % NAME)
+    if outcome == 'unknown-chat':
+        return ('%s: could not tell which Telegram chat this reply goes to, so no sticker was sent '
+                'rather than risk sending it to someone else.' % NAME)
     if outcome.startswith('no-such-set'):
         return ('%s: %s. Check the set setting (speedy, bit, mochi, or the part after '
                 't.me/addstickers/).' % (NAME, outcome.partition(': ')[2]))
@@ -148,6 +220,10 @@ def register(ctx):
     # one reader serves every agent in the process.
     sender.use_config(getattr(ctx, 'get_config', None))
     problems = []
+    tags()  # reads the tags setting now, so an unreadable one shows in the load log
+    insecure = sender.insecure_api_base()
+    if insecure:
+        _warn_insecure(insecure)
     if not sender.secret('TELEGRAM_BOT_TOKEN'):
         problems.append('no TELEGRAM_BOT_TOKEN')
     if unpublished():
@@ -174,7 +250,7 @@ def on_transform_llm_output(response_text: str = '', platform: str = '', session
                             **_):
     """Send the first known sticker tag's sticker, and return the reply with every tag removed."""
     text = response_text or ''
-    found = [m.lower() for m in TAG_RE.findall(text)]
+    found = find_tags(text)
     if not found:
         return None
     try:
@@ -192,10 +268,15 @@ def on_transform_llm_output(response_text: str = '', platform: str = '', session
                                'was sent. Pick another with the set setting (hermes plugins config %s).',
                                NAME, chosen(), NAME)
                 else:
+                    insecure = sender.insecure_api_base()
+                    if insecure:
+                        _warn_insecure(insecure)
                     outcome = sender.send(sticker_set(), known[wanted],
-                                          person=_people.get(str(session_id), ''))
+                                          person=_people.get(str(session_id), ''), platform=platform)
                     message = explain(outcome, wanted)
-                    if message:
+                    if outcome == 'unknown-chat':
+                        _warn_once('unknown-chat', message)
+                    elif message:
                         logger.warning(message)
                     else:
                         logger.info('%s: %s -> %s', NAME, wanted, outcome)

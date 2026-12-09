@@ -97,6 +97,9 @@ def png_size(path: str):
     return int.from_bytes(head[16:20], 'big'), int.from_bytes(head[20:24], 'big')
 
 
+FILE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*\.png')
+
+
 def problems(pack: str) -> list[str]:
     """Everything that would stop Telegram (or this repo) from taking the pack. Empty means fine."""
     out = []
@@ -147,8 +150,15 @@ def problems(pack: str) -> list[str]:
         if 'file_id' in s:
             out.append('%s: no file_id in a manifest; every bot gets its own (see scripts/file-ids.py)'
                        % label)
-        path = os.path.join(PACKS, pack, s.get('file', ''))
-        if not s.get('file') or not os.path.isfile(path):
+        # A file name is used by publish-set.sh to upload that file with the maintainer's bot
+        # token, so it must be a plain name inside the pack folder: no path, nothing curl reads
+        # as an option of its form field (";" and ",").
+        if not isinstance(s.get('file'), str) or not FILE_NAME.fullmatch(s['file']):
+            out.append('%s: must be a plain file name inside the pack folder (letters, digits, ".", '
+                       '"_" or "-", ending in .png)' % label)
+            continue
+        path = os.path.join(PACKS, pack, s['file'])
+        if not os.path.isfile(path):
             out.append('%s: file missing' % label)
             continue
         size = png_size(path)

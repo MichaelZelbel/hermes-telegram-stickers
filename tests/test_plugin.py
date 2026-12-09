@@ -118,7 +118,11 @@ class PluginTest(unittest.TestCase):
         self.env.stop()
         self.home.cleanup()
 
-    def reply(self, text, platform='telegram', session='s1'):
+    def reply(self, text, platform='telegram', session='s1', person='424242'):
+        """A finished reply. A Telegram turn first tells the plugin who it answers (person), the
+        way Hermes's pre_llm_call does; person=None leaves the chat unknown."""
+        if person and platform == 'telegram':
+            self.turn_starts(session, person)
         return self.ctx.hooks['transform_llm_output'][0](
             response_text=text, session_id=session, model='m', platform=platform,
             telemetry_schema_version=1)
@@ -145,16 +149,43 @@ class PluginTest(unittest.TestCase):
         # record of the chat is out of reach: the user the turn started with gets the sticker.
         os.environ['TELEGRAM_ALLOWED_USERS'] = '999001,555'
         self.turn_starts('s-anna', '555')
-        self.reply('ok [[sticker:done]]', session='s-anna')
+        self.reply('ok [[sticker:done]]', session='s-anna', person=None)
         self.assertEqual(self.sent()[0]['params']['chat_id'], '555')
         self.tg.calls.clear()
-        self.reply('ok [[sticker:done]]', session='s-unknown')  # nobody remembered: home channel
+        self.reply('ok [[sticker:done]]', session='s-unknown', person=None)  # nobody remembered
+        self.assertEqual(self.sent(), [])
+
+    def test_unknown_chat_on_telegram_sends_nothing_and_says_so_once(self):
+        os.environ['TELEGRAM_ALLOWED_USERS'] = '999001'
+        with self.assertLogs(level=logging.WARNING) as logs:
+            out = self.reply('ok [[sticker:done]]', person=None)
+            self.reply('again [[sticker:done]]', person=None)
+        self.assertEqual(out, 'ok')
+        self.assertEqual(self.tg.calls, [])   # not even a lookup: nothing was sent anywhere
+        said = [m for m in logs.output if 'could not tell which Telegram chat' in m]
+        self.assertEqual(len(said), 1, logs.output)
+        self.assertIn('rather than risk sending it to someone else', said[0])
+
+    def test_non_telegram_platforms_still_fall_back_to_the_home_channel(self):
+        os.environ['STICKERS_PLATFORMS'] = 'telegram,cron'
+        self.reply('ok [[sticker:done]]', platform='cron')
         self.assertEqual(self.sent()[0]['params']['chat_id'], '424242')
+        self.tg.calls.clear()
+        del os.environ['TELEGRAM_HOME_CHANNEL']
+        os.environ['TELEGRAM_ALLOWED_USERS'] = '*, 777'
+        self.reply('ok [[sticker:done]]', platform='cron')
+        self.assertEqual(self.sent()[0]['params']['chat_id'], '777')
+
+    def test_fixed_chat_wins_even_when_the_chat_is_unknown(self):
+        os.environ['STICKERS_CHAT'] = '-100123'
+        self.reply('ok [[sticker:done]]', person=None)
+        self.assertEqual(self.sent()[0]['params']['chat_id'], '-100123')
 
     def test_person_is_only_remembered_for_telegram(self):
         self.turn_starts('s-cli', '555', platform='cli')
-        self.reply('ok [[sticker:done]]', session='s-cli')
-        self.assertEqual(self.sent()[0]['params']['chat_id'], '424242')
+        os.environ['STICKERS_PLATFORMS'] = 'cli'
+        self.reply('ok [[sticker:done]]', session='s-cli', platform='cli')
+        self.assertEqual(self.sent()[0]['params']['chat_id'], '424242')   # home channel, not 555
 
     def test_done_tag_sends_exactly_one_done_sticker_and_disappears(self):
         out = self.reply('The report is in your inbox.\n\n[[sticker:done]]')
@@ -162,7 +193,7 @@ class PluginTest(unittest.TestCase):
         sent = self.sent()
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]['params']['sticker'], self.tg.file_id(TOKEN, SET, POSES.index('done')))
-        self.assertEqual(sent[0]['params']['chat_id'], '424242')
+        self.assertEqual(sent[0]['params']['chat_id'], '424242')   # the person answered
         self.assertEqual(sent[0]['bot'], '111111')
 
     def test_every_speedy_pose_sends_its_own_sticker(self):
@@ -209,8 +240,9 @@ class PluginTest(unittest.TestCase):
 
     def test_missing_chat_strips_tag_and_says_so_plainly(self):
         del os.environ['TELEGRAM_HOME_CHANNEL']
+        os.environ['STICKERS_PLATFORMS'] = 'cron'
         with self.assertLogs(level=logging.WARNING) as logs:
-            out = self.reply('All set. [[sticker:done]]')
+            out = self.reply('All set. [[sticker:done]]', platform='cron')
         self.assertEqual(out, 'All set.')
         self.assertEqual(self.sent(), [])
         self.assertIn('no chat to send the sticker to', '\n'.join(logs.output))
@@ -267,7 +299,8 @@ class PluginTest(unittest.TestCase):
     def test_falls_back_to_first_allowed_user(self):
         del os.environ['TELEGRAM_HOME_CHANNEL']
         os.environ['TELEGRAM_ALLOWED_USERS'] = '*, someone, 777, 888'
-        self.reply('ok [[sticker:done]]')
+        os.environ['STICKERS_PLATFORMS'] = 'cron'
+        self.reply('ok [[sticker:done]]', platform='cron')
         self.assertEqual(self.sent()[0]['params']['chat_id'], '777')
 
     def test_unknown_set_is_reported_not_raised(self):
@@ -384,6 +417,148 @@ class PluginTest(unittest.TestCase):
         with self.assertLogs(level=logging.WARNING) as logs:
             self.reply('ok [[sticker:done]]')
         self.assertNotIn('test-operator-token', '\n'.join(logs.output))
+
+    # -- strip_tags keeps what it did not touch ---------------------------------------------------
+    def test_a_tag_does_not_collapse_spacing_elsewhere(self):
+        code = 'def a():\n    pass\n\n\ndef b():\n    pass'
+        self.assertEqual(self.reply(code + '\n\n[[sticker:done]]'), code)
+
+    def test_blank_lines_around_a_tag_only_line_shrink_to_one(self):
+        self.assertEqual(self.reply('One.\n\n[[sticker:onit]]\n\n\nTwo.'), 'One.\n\nTwo.')
+        self.assertEqual(self.reply('One.\n[[sticker:onit]]\nTwo.'), 'One.\nTwo.')
+        self.assertEqual(self.reply('  [[sticker:onit]] Working.\n\n\n\nEnd.'), 'Working.\n\n\n\nEnd.')
+
+    # -- fenced code is shown, not obeyed ----------------------------------------------------------
+    def test_a_tag_inside_a_code_fence_is_neither_sent_nor_removed(self):
+        text = 'Write this at the end:\n```\nend your reply with [[sticker:done]]\n```\nThat is all.'
+        self.assertIsNone(self.reply(text))
+        self.assertEqual(self.tg.calls, [])
+        text = 'Example:\n~~~md\n[[sticker:done]]\n~~~\nNow for real. [[sticker:ok]]'
+        out = self.reply(text)
+        self.assertEqual(out, 'Example:\n~~~md\n[[sticker:done]]\n~~~\nNow for real.')
+        self.assertEqual([c['params']['sticker'] for c in self.sent()],
+                         [self.tg.file_id(TOKEN, SET, POSES.index('ok'))])
+
+    def test_inline_backticks_do_not_make_a_fence(self):
+        self.assertEqual(self.reply('Use `[[sticker:done]]` to say done.'), 'Use to say done.')
+        self.assertEqual(len(self.sent()), 1)
+
+    # -- the sticker cache -------------------------------------------------------------------------
+    def test_a_refusal_that_is_not_about_the_file_keeps_the_cache(self):
+        self.tg.sticker_refusals.append('chat not found')
+        with self.assertLogs(level=logging.WARNING) as logs:
+            self.reply('one [[sticker:done]]')
+        self.assertIn('chat not found', '\n'.join(logs.output))
+        self.reply('two [[sticker:done]]')
+        self.assertEqual(len(self.tg.calls_to('getStickerSet')), 1)
+        self.assertEqual(len(self.sent()), 2)
+
+    def test_a_stale_file_id_refreshes_the_set_and_retries_once(self):
+        self.tg.sticker_refusals.append('wrong remote file identifier specified')
+        self.reply('one [[sticker:done]]')
+        self.assertEqual(len(self.tg.calls_to('getStickerSet')), 2)
+        self.assertEqual(len(self.sent()), 2)   # refused, then sent
+        self.tg.calls.clear()
+        self.tg.sticker_refusals.extend(['wrong file identifier', 'wrong file identifier'])
+        with self.assertLogs(level=logging.WARNING):
+            self.reply('two [[sticker:done]]')
+        self.assertEqual(len(self.sent()), 2)   # one retry, not a loop
+
+    def test_no_retry_once_the_time_budget_is_spent(self):
+        self.tg.sticker_refusals.append('wrong file identifier')
+        self.plugin.sender.BUDGET = 0
+        with self.assertLogs(level=logging.WARNING):
+            self.reply('one [[sticker:done]]')
+        self.assertEqual(len(self.tg.calls_to('getStickerSet')), 1)
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_failed_set_lookup_is_remembered_for_five_minutes(self):
+        os.environ['STICKERS_SET'] = 'nope_by_OperatorTestBot'
+        with self.assertLogs(level=logging.WARNING) as logs:
+            self.reply('one [[sticker:done]]')
+            self.reply('two [[sticker:done]]')
+        self.assertEqual(len(self.tg.calls_to('getStickerSet')), 1)
+        self.assertEqual(len([m for m in logs.output if 'STICKERSET_INVALID' in m]), 2)  # same outcome
+        real = self.plugin.sender.time.monotonic
+        with mock.patch.object(self.plugin.sender.time, 'monotonic', lambda: real() + 301):
+            with self.assertLogs(level=logging.WARNING):
+                self.reply('three [[sticker:done]]')
+        self.assertEqual(len(self.tg.calls_to('getStickerSet')), 2)
+
+    def test_unreachable_telegram_is_remembered_too(self):
+        os.environ['STICKERS_API_BASE'] = 'http://127.0.0.1:9'
+        with self.assertLogs(level=logging.WARNING) as logs:
+            with mock.patch.object(self.plugin.sender, '_call', side_effect=OSError('down')) as call:
+                self.reply('one [[sticker:done]]')
+                self.reply('two [[sticker:done]]')
+        self.assertEqual(call.call_count, 1)
+        self.assertIn('could not ask Telegram', '\n'.join(logs.output))
+
+    def test_the_cache_is_keyed_by_the_bot_id_and_reset_clears_both_caches(self):
+        sender = self.plugin.sender
+        self.reply('one [[sticker:done]]')
+        self.assertEqual(list(sender._sets), [('111111', SET)])
+        os.environ['STICKERS_SET'] = 'nope_by_OperatorTestBot'
+        with self.assertLogs(level=logging.WARNING):
+            self.reply('two [[sticker:done]]')
+        self.assertEqual(list(sender._failed), [('111111', 'nope_by_OperatorTestBot')])
+        sender.reset_cache()
+        self.assertEqual((sender._sets, sender._failed), ({}, {}))
+
+    # -- settings written by hand ------------------------------------------------------------------
+    def test_a_list_for_platforms_and_a_mapping_for_tags_are_read(self):
+        self.ctx.config.update({'platforms': ['telegram', 'cron'],
+                                'tags': {'yay': '\U0001FAE1', 'hmm': '\U0001F4E1'}})
+        self.reply('ok [[sticker:yay]]', platform='cron')
+        self.assertEqual(self.sent()[0]['params']['sticker'], self.tg.file_id(TOKEN, SET, 5))
+
+    def test_unreadable_tag_pairs_are_named_once(self):
+        os.environ['STICKERS_TAGS'] = 'yay=\U0001FAE1,broken,=\U0001F4E1,two words=\U0001F4E1,ok='
+        with self.assertLogs(level=logging.WARNING) as logs:
+            self.assertEqual(list(self.plugin.tags()), ['yay'])
+            self.plugin.tags()
+        said = [m for m in logs.output if 'ignored' in m]
+        self.assertEqual(len(said), 1, logs.output)
+        for part in ('broken', 'two words=', 'ok='):
+            self.assertIn(part, said[0])
+
+    def test_no_usable_custom_tag_is_said_once_and_every_tag_goes(self):
+        os.environ['STICKERS_TAGS'] = 'nonsense'
+        with self.assertLogs(level=logging.WARNING) as logs:
+            self.plugin.register(self.ctx)   # shows in the load log
+            self.assertEqual(self.reply('ok [[sticker:done]]'), 'ok')
+            self.reply('ok [[sticker:done]]')
+        self.assertEqual(self.sent(), [])
+        said = [m for m in logs.output if 'no usable tag' in m]
+        self.assertEqual(len(said), 1, logs.output)
+        self.assertIn('every sticker tag will be removed', said[0])
+
+    # -- the bot token must not travel in clear text -----------------------------------------------
+    def test_plain_http_to_another_machine_is_warned_about_never_the_token(self):
+        os.environ['STICKERS_API_BASE'] = 'http://192.168.1.20:8081'
+        with self.assertLogs(level=logging.WARNING) as logs:
+            self.plugin.register(self.ctx)
+            self.reply('ok [[sticker:done]]')
+            self.reply('ok [[sticker:done]]')
+        said = [m for m in logs.output if 'travels unencrypted' in m]
+        self.assertEqual(len(said), 1, logs.output)   # once, at register; use is the same process
+        self.assertIn('api_base http://192.168.1.20:8081 is plain http to another machine', said[0])
+        self.assertNotIn('test-operator-token', '\n'.join(logs.output))
+
+    def test_the_warning_also_comes_at_first_use_when_register_did_not_see_it(self):
+        os.environ['STICKERS_API_BASE'] = 'http://bots.example.com'
+        with self.assertLogs(level=logging.WARNING) as logs:
+            self.reply('ok [[sticker:done]]')
+        self.assertTrue(any('travels unencrypted' in m for m in logs.output))
+
+    def test_loopback_http_and_https_are_silent(self):
+        sender = self.plugin.sender
+        for base in (self.base, 'http://localhost:8081', 'http://[::1]:8081', 'http://127.5.5.5',
+                     'https://bots.example.com', 'https://api.telegram.org'):
+            os.environ['STICKERS_API_BASE'] = base
+            self.assertEqual(sender.insecure_api_base(), '', base)
+        os.environ['STICKERS_API_BASE'] = 'http://10.0.0.5:8081'
+        self.assertEqual(sender.insecure_api_base(), 'http://10.0.0.5:8081')
 
 
 if __name__ == '__main__':

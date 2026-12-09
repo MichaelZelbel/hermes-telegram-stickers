@@ -52,9 +52,11 @@ fi
 
 # tg <method> [curl args...]: call the Bot API. The URL (which holds the token) goes to curl
 # through its config on stdin, so it never shows up in a process list or in any output.
+# A curl that fails (no network, a timeout) gives an empty answer, which fail() reports.
 tg() {
   local method="$1"; shift
-  printf 'url = "%s/bot%s/%s"\n' "$API" "$BOT_TOKEN" "$method" | curl -sS -K - "$@"
+  printf 'url = "%s/bot%s/%s"\n' "$API" "$BOT_TOKEN" "$method" \
+    | curl -sS --connect-timeout 20 --max-time 300 -K - "$@" || true
 }
 # field <json> <key...>: one value out of a JSON answer (empty if missing); a last key "len"
 # gives a list's length. The JSON goes in on stdin as UTF-8, never as an argument.
@@ -72,7 +74,11 @@ for k in sys.argv[1:]:
         d = d.get(k) if isinstance(d, dict) else None
 sys.stdout.buffer.write(("" if d is None else str(d)).encode("utf-8"))' "$@"
 }
-fail() { echo "Telegram refused: $(field "$1" description)"; exit 1; }
+fail() {
+  if [ -z "$1" ]; then echo "No answer from Telegram (network problem or timeout)."
+  else echo "Telegram refused: $(field "$1" description)"; fi
+  exit 1
+}
 ok() { [ "$(field "$1" ok)" = "True" ] || fail "$1"; }
 
 # Text with emoji or accents goes to curl through files, so it arrives as UTF-8 on every system.

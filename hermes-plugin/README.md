@@ -32,9 +32,14 @@ Every tag and what it means is listed in the [main README](../README.md#the-tags
 ## What it does exactly
 
 - It sends one sticker per reply: the first tag it knows. Every tag is removed, known or not.
+  Only the tags are touched: the rest of the reply, spacing included, stays as written. A tag
+  inside a fenced code block (``` or ~~~) is shown as written and sends nothing, so your agent can
+  explain how the tags work.
 - The sticker goes to the chat the reply goes to, silently (the words that follow make the
   sound). Outside a Telegram chat, for example in `hermes chat` on the command line, the tag is
   only removed.
+- On a Telegram turn it never guesses where to send: if it cannot tell which chat the reply goes
+  to, no sticker is sent and the gateway log says so once.
 - It finds the sticker through your own bot: the first time, it asks Telegram for the whole set
   with your bot's token and remembers the ids. Telegram gives every bot its own ids, so ids from
   someone else's bot would not work.
@@ -42,10 +47,18 @@ Every tag and what it means is listed in the [main README](../README.md#the-tags
   two stickers in a set have the same first emoji, it sends neither.
 - It uses the `TELEGRAM_BOT_TOKEN` your Telegram gateway already has. It asks Hermes for the
   token (`agent.secret_scope.get_secret`) and never opens a `.env` file itself. If no chat is
-  known, it falls back to `TELEGRAM_HOME_CHANNEL`, then to the first user in
-  `TELEGRAM_ALLOWED_USERS`, both also read through Hermes.
+  known on a turn that is not a Telegram one (a scheduled job delivering to Telegram, for example),
+  it falls back to `TELEGRAM_HOME_CHANNEL`, then to the first user in `TELEGRAM_ALLOWED_USERS`,
+  both also read through Hermes.
 - If something is missing (no token, no chat, a set that does not exist), the reply still goes
   out without the tag, and the gateway log says in one sentence what to fix.
+- Known limitation: under `plugins.isolation: host` the plugin only learns who asked, not the
+  chat. In a group chat the sticker therefore goes to that person's private chat with the bot
+  (they must have started it). In-process, the default, it follows the group.
+- A set that cannot be found (or Telegram being unreachable) is remembered for 5 minutes, so
+  every tagged reply does not wait and log again. If Telegram says a sticker's file id is stale
+  (the set was republished), the plugin reloads the set and tries that sticker once more, within
+  12 seconds in all. Any other refusal, such as a chat that blocked the bot, keeps what it knows.
 - With streaming switched on, the tag can show for a moment until Hermes replaces the message
   with the final text.
 
@@ -58,12 +71,16 @@ restart the gateway. (Or set them in `config.yaml` under
 - `set`: which stickers to send. `speedy` (the default), `bit`, `mochi`, or the name of any
   Telegram sticker set, the part after `t.me/addstickers/`.
 - `tags`: your own tags for your own set, as `tag=emoji` pairs: `yay=🎉,hmm=🤔`. Each emoji must
-  be the first emoji of that sticker in the set. This replaces the built-in tags.
+  be the first emoji of that sticker in the set. A tag is letters, digits, `_` or `-`. This
+  replaces the built-in tags. A part the plugin cannot read is named once in the gateway log; if
+  none is usable, every tag is only removed.
 - `platforms`: where a tag sends a sticker. Default `telegram`. Add `cron` if your scheduled jobs
-  deliver to Telegram, or use `*` for everywhere.
+  deliver to Telegram, or use `*` for everywhere. Written in `config.yaml`, a list works too:
+  `[telegram, cron]`.
 - `chat`: always send stickers to this chat id.
 - `api_base`: the Bot API address, if you run your own Bot API server. Default
-  `https://api.telegram.org`.
+  `https://api.telegram.org`. Plain `http://` to another machine sends your bot token
+  unencrypted; the plugin warns once in the log. Use `https`, or a server on the same machine.
 
 Coming from version 2.0? You set these as `STICKERS_SET`, `STICKERS_TAGS`, `STICKERS_PLATFORMS`,
 `STICKERS_CHAT` and `STICKERS_API_BASE` in `~/.hermes/.env`. Those still work, but only for a

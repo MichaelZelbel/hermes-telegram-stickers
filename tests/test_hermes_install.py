@@ -79,6 +79,11 @@ LOADER_PROBE = textwrap.dedent('''
     out = {'found': loaded is not None}
     if loaded is not None:
         out.update(enabled=loaded.enabled, error=loaded.error, hooks=loaded.hooks_registered)
+    # On a Telegram turn the plugin only sends to a chat it knows: tell it who this turn answers,
+    # the way the agent does before every model call.
+    plugins.invoke_hook('pre_llm_call', session_id='probe', task_id='t', turn_id='1',
+                        user_message='hi', conversation_history=[], is_first_turn=True,
+                        model='mock-model', platform='telegram', sender_id='OWNER_ID')
     def reply(text):
         return plugins.invoke_hook('transform_llm_output', response_text=text, session_id='probe',
                                    model='mock-model', platform='telegram')
@@ -87,7 +92,7 @@ LOADER_PROBE = textwrap.dedent('''
     out['plain'] = reply('Nothing to tag here.')
     out['log'] = [m for m in seen if 'hermes-telegram-stickers' in m]
     print('PROBE ' + json.dumps(out))
-''')
+''').replace('OWNER_ID', str(OWNER))
 
 
 @unittest.skipUnless(HAVE_HERMES, 'needs a Python that can import Hermes (hermes_cli)')

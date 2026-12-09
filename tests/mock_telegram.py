@@ -31,6 +31,8 @@ class MockTelegram:
         self.sets: dict[str, dict] = {}
         self.calls: list[dict] = []
         self.errors: list[str] = []
+        # descriptions sendSticker refuses with, one per call, before it works again
+        self.sticker_refusals: list[str] = []
         self.updates: list[dict] = []
         self._update_id = 1000
         self._message_id = 1
@@ -231,6 +233,8 @@ class MockTelegram:
         return 200, {'ok': True, 'result': msg}
 
     def _m_sendSticker(self, token, params, files):
+        if self.sticker_refusals:
+            raise _BadRequest(self.sticker_refusals.pop(0))
         file_id = params.get('sticker', '')
         if not file_id.startswith('FILE-%s-' % _bot_id(token)):
             raise _BadRequest('wrong file identifier/HTTP URL specified')

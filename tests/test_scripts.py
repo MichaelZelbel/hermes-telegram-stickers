@@ -176,6 +176,11 @@ class PackCheckTest(unittest.TestCase):
             st['quiet']['emoji'] = [FIRST['quiet'], FIRST['night']]   # the moon twice
             st['ok']['emoji'] = ['✅']                               # not ok's first emoji
             m['stickers'].append({'pose': 'cheer', 'file': 'speedy-done.png', 'emoji': ['\U0001F38A']})
+            st['note']['file'] = '../../README.md'
+            st['copy']['file'] = 'a;type=image/png.png'
+            st['think']['file'] = 'a,b.png'
+            st['found']['file'] = 'sub\\dir.png'
+            st['oops']['file'] = 'notpng.txt'
             m['stickers'][0], m['stickers'][1] = m['stickers'][1], m['stickers'][0]
             write_manifest(repo, m)
             with open(os.path.join(repo, 'packs', 'speedy', 'speedy-fix.png'), 'wb') as fh:
@@ -188,6 +193,10 @@ class PackCheckTest(unittest.TestCase):
                              'stickers must follow the tag order', 'speedy-fix.png: not a PNG',
                              'emoji ✅ is on more than one sticker (done, ok)'):
                 self.assertIn(expected, r.stdout)
+            rule = 'must be a plain file name inside the pack folder'
+            for bad in ('../../README.md', 'a;type=image/png.png', 'a,b.png', 'sub\\dir.png', 'notpng.txt'):
+                self.assertIn('%s: %s' % (bad, rule), r.stdout)
+            self.assertNotIn('README.md: not a PNG', r.stdout)   # the other file checks are skipped
 
     def test_packs_must_share_their_tags(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -372,6 +381,17 @@ class PublishTest(unittest.TestCase):
         self.assertIn('Telegram refused: Unauthorized', r.stdout)
         self.assertNotIn('not-a-known-bot', r.stdout + r.stderr)
         self.assertEqual(self.snapshot(), before)
+
+    def test_no_answer_from_telegram_is_explained_not_silent(self):
+        import socket
+        with socket.socket() as probe:   # a port nobody listens on
+            probe.bind(('127.0.0.1', 0))
+            closed = probe.getsockname()[1]
+        r = run(['bash', 'scripts/publish-set.sh', 'speedy'], self.repo,
+                {'BOT_TOKEN': TOKEN, 'OWNER_USER_ID': '1', 'TELEGRAM_API_BASE': 'http://127.0.0.1:%d' % closed})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('No answer from Telegram (network problem or timeout).', r.stdout)
+        self.assertNotIn('test-operator-token', r.stdout + r.stderr)
 
     def test_missing_token_is_explained(self):
         r = run(['bash', 'scripts/publish-set.sh', 'speedy'], self.repo, {'OWNER_USER_ID': '1'})
