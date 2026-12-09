@@ -15,7 +15,8 @@ when the setting is empty.
   tags       Your own tags for your own set: "yay=🎉,hmm=🤔". Replaces the built-in tags below.
                                                                     (legacy: STICKERS_TAGS)
   platforms  Where a tag sends a sticker. Default "telegram". On every other platform the tag
-             is only removed. A list in config.yaml works too: [telegram, cron].                                       (legacy: STICKERS_PLATFORMS)
+             is only removed. A list in config.yaml works too: [telegram, cron].
+                                                                    (legacy: STICKERS_PLATFORMS)
   chat       Always send to this chat id instead of the chat being answered.
                                                                     (legacy: STICKERS_CHAT)
   api_base   Bot API address. Default https://api.telegram.org (change it for a self-hosted Bot
@@ -84,8 +85,8 @@ def _warn_once(key: str, message: str, *args) -> None:
 
 
 def _warn_insecure(base: str) -> None:
-    _warn_once('insecure:' + base, 'api_base %s is plain http to another machine, so your bot token '
-               'travels unencrypted; use https or a server on this machine.', base)
+    _warn_once('insecure:' + base, '%s: api_base %s is plain http to another machine, so your bot '
+               'token travels unencrypted; use https or a server on this machine.', NAME, base)
 
 
 def chosen() -> str:
@@ -200,8 +201,12 @@ def explain(outcome: str, tag: str) -> str | None:
         return ('%s: could not tell which Telegram chat this reply goes to, so no sticker was sent '
                 'rather than risk sending it to someone else.' % NAME)
     if outcome.startswith('no-such-set'):
+        reason = outcome.partition(': ')[2]
+        if reason.startswith('could not ask Telegram'):
+            return ('%s: %s. No sticker for the next 5 minutes; check that this machine can reach '
+                    'the Bot API.' % (NAME, reason))
         return ('%s: %s. Check the set setting (speedy, bit, mochi, or the part after '
-                't.me/addstickers/).' % (NAME, outcome.partition(': ')[2]))
+                't.me/addstickers/).' % (NAME, reason))
     if outcome == 'no-such-sticker':
         return ('%s: set %r has no sticker whose first emoji is the one for tag %r, so none was '
                 'sent.' % (NAME, sticker_set(), tag))

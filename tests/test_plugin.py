@@ -493,6 +493,8 @@ class PluginTest(unittest.TestCase):
                 self.reply('two [[sticker:done]]')
         self.assertEqual(call.call_count, 1)
         self.assertIn('could not ask Telegram', '\n'.join(logs.output))
+        self.assertIn('can reach the Bot API', '\n'.join(logs.output))
+        self.assertNotIn('Check the set setting', '\n'.join(logs.output))
 
     def test_the_cache_is_keyed_by_the_bot_id_and_reset_clears_both_caches(self):
         sender = self.plugin.sender
