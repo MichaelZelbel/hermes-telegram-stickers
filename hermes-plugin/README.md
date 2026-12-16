@@ -74,25 +74,35 @@ Inside Godspeed Mission Control the plugin `godspeed-reply` is the only one that
 because Hermes keeps just the first replacement when several plugins register
 `transform_llm_output`. So when `godspeed-reply` is loaded, this plugin's hook does nothing (it
 checks at the moment of each reply, so load order does not matter) and the plugin adds a step
-named `hermes-telegram-stickers` to the `godspeed_reply_steps_v1` bus instead, once, replacing any
-entry of that name. The step is `step(text, **hook)` with `hook` carrying `session_id`,
-`platform`, `model` and `turn_id`. It sends the first known tag's sticker, removes every tag, and
-never returns an empty reply. Without `godspeed-reply`, nothing changes.
+named `hermes-telegram-stickers` to the `godspeed_reply_steps_v1` bus, once, replacing any
+entry of that name; it is always added. The plugin's own hook stays registered but stands aside
+while `godspeed-reply` is loaded (and, where Hermes offers `has_plugin`, says so). The step is `step(text, **hook)` with `hook` carrying `session_id`,
+`platform` and `model` (Hermes passes `transform_llm_output` only `response_text`, `session_id`,
+`model` and `platform`, so there is no turn id). It sends the first known tag's sticker, removes every tag, and
+never returns an empty reply. Because `godspeed-reply` may run its steps more than once for one
+reply, the same tag in the same session within 30 seconds is sent once; later runs still remove
+the tag. The step leaves the bus when the plugin unloads. Without `godspeed-reply`, nothing changes.
 
 To send a sticker from your own plugin, find this module (a module in `sys.modules` whose `NAME`
-is `hermes-telegram-stickers` and which has a callable `strip_tags`) and call:
+is `hermes-telegram-stickers` and which has a callable `strip_tags` and a callable `send_tag`; 2.1.x modules have the first two but
+not `send_tag`) and call:
 
 ```python
-send_tag(tag, *, platform='telegram', session_id='', chat_id=None, silent=False) -> str
+send_tag(tag, *, platform='telegram', session_id='', chat_id=None, thread_id=None,
+         silent=False) -> str
 ```
 
 It sends the current set's sticker for a known tag, for example `copy` beside a yes/no question or
-`morning` with a morning brief. With `silent=True` the sticker goes out without a notification, so a sticker sent just before a question does not make the phone buzz twice. With `chat_id` it goes to that chat. Without it, the chat is chosen
+`morning` with a morning brief. With `silent=True` the sticker goes out without a notification, so a sticker sent just before a question does not make the phone buzz twice. With `chat_id` it goes to that chat, and `thread_id` (a forum topic) is used with it. Without it, the chat is chosen
 as for a reply: the `chat` setting, else the chat being answered, else the person `session_id` is
 answering, else (off Telegram) the home channel. It returns the same words as the sender
 (`sent`, `no-token`, `no-chat`, `unknown-chat`, `no-such-set: ...`, `no-such-sticker`, `ambiguous`,
-`refused: ...`, `failed: ...`), `unknown-tag` for a tag the plugin does not know, and
+`refused: ...`, `failed: ...`), `unknown-tag` for a tag the plugin does not know, `off: platforms setting` when the `platforms`
+setting does not include `platform` (the same rule as replies; `none` sends nowhere), and
 `no-such-set: ...` for a set that is not published. It never raises.
+
+Known limit: if Hermes skips `godspeed-reply`'s own hook (its 30-second limit), this plugin stands
+aside for that reply, so the tag can show; the reply transformer that runs the steps owns that budget.
 
 ## Settings
 
@@ -107,7 +117,7 @@ restart the gateway. (Or set them in `config.yaml` under
   replaces the built-in tags. A part the plugin cannot read is named once in the gateway log; if
   none is usable, every tag is only removed.
 - `platforms`: where a tag sends a sticker. Default `telegram`. Add `cron` if your scheduled jobs
-  deliver to Telegram, or use `*` for everywhere. Written in `config.yaml`, a list works too:
+  deliver to Telegram, use `*` for everywhere, or `none` to send nowhere (an empty value means the default). Written in `config.yaml`, a list works too:
   `[telegram, cron]`.
 - `chat`: always send stickers to this chat id.
 - `api_base`: the Bot API address, if you run your own Bot API server. Default

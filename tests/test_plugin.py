@@ -126,6 +126,7 @@ class PluginTest(unittest.TestCase):
     def reply(self, text, platform='telegram', session='s1', person='424242'):
         """A finished reply. A Telegram turn first tells the plugin who it answers (person), the
         way Hermes's pre_llm_call does; person=None leaves the chat unknown."""
+        self.plugin._recent.clear()   # each call here is a new reply; the repeat window has its own tests
         if person and platform == 'telegram':
             self.turn_starts(session, person)
         return self.ctx.hooks['transform_llm_output'][0](
@@ -645,6 +646,7 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(self.plugin.send_tag('Morning', session_id='s-anna'), 'sent')
         self.assertEqual(self.sent()[0]['params']['chat_id'], '555')
         self.tg.calls.clear()
+        os.environ['STICKERS_PLATFORMS'] = 'telegram,cron'
         self.assertEqual(self.plugin.send_tag('morning', platform='cron'), 'sent')   # home channel
         self.assertEqual(self.sent()[0]['params']['chat_id'], '424242')
         self.assertEqual(self.plugin.send_tag('morning'), 'unknown-chat')
@@ -663,6 +665,77 @@ class PluginTest(unittest.TestCase):
         os.environ['STICKERS_SET'] = 'x_by_<bot>'
         self.assertTrue(self.plugin.send_tag('done', chat_id='1').startswith('no-such-set'))
         self.assertEqual(self.sent(), [])
+
+    # -- review round: one send per reply, has_plugin, unload, platforms, threads ------------------
+    def test_step_run_two_and_three_times_for_one_reply_sends_once(self):
+        self.reply_plugin()
+        self.plugin.register(self.ctx)
+        for _ in range(3):
+            self.assertEqual(self.run_step('All set. [[sticker:done]]'), 'All set.')
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_new_reply_after_the_window_and_other_sessions_send_again(self):
+        self.run_step('a [[sticker:done]]')
+        self.run_step('a [[sticker:done]]', session='s2')
+        self.assertEqual(len(self.sent()), 2)
+        with mock.patch.object(self.plugin.time, 'monotonic', return_value=self.plugin.time.monotonic() + 31):
+            self.run_step('b [[sticker:done]]')
+        self.assertEqual(len(self.sent()), 3)
+
+    def test_recent_memory_stays_bounded(self):
+        for i in range(600):
+            self.plugin._already_sent('s%d' % i, 'done')
+        self.assertLessEqual(len(self.plugin._recent), 500)
+
+    def test_hook_defers_only_when_has_plugin_agrees(self):
+        self.reply_plugin()
+        ctx = FakeContext()
+        ctx.has_plugin = lambda name: False     # godspeed-reply's register() did not succeed
+        self.plugin.register(ctx)
+        self.assertEqual(self.reply('ok [[sticker:done]]'), 'ok')
+        self.tg.calls.clear()
+        ctx.has_plugin = lambda name: name == 'godspeed-reply'
+        self.assertIsNone(self.reply('ok [[sticker:done]]', session='s9'))
+        def boom(name):
+            raise RuntimeError('x')
+        ctx.has_plugin = boom
+        self.assertIsNone(self.reply('ok [[sticker:done]]', session='s10'))   # falls back to the bus
+
+    def test_unload_removes_only_our_step(self):
+        callbacks = []
+        ctx = FakeContext()
+        ctx.on_unload = callbacks.append
+        self.plugin.register(ctx)
+        self.assertEqual(len(callbacks), 1)
+        bus = sys.modules[BUS]
+        bus.STEPS.append(('other', lambda t, **h: None))
+        callbacks[0]()
+        self.assertEqual([n for n, _ in bus.STEPS], ['other'])
+        self.plugin.register(ctx)
+        bus.STEPS[:] = [('hermes-telegram-stickers', lambda t, **h: None)]   # someone else's entry
+        callbacks[-1]()
+        self.assertEqual(len(bus.STEPS), 1)
+
+    def test_send_tag_respects_the_platforms_setting(self):
+        os.environ['STICKERS_PLATFORMS'] = 'none'
+        self.assertEqual(self.plugin.send_tag('done', chat_id='1'), 'off: platforms setting')
+        os.environ['STICKERS_PLATFORMS'] = 'cron'
+        self.assertEqual(self.plugin.send_tag('done', chat_id='1'), 'off: platforms setting')
+        self.assertEqual(self.plugin.send_tag('done', chat_id='1', platform='cron'), 'sent')
+        os.environ['STICKERS_PLATFORMS'] = '*'
+        self.assertEqual(self.plugin.send_tag('done', chat_id='1', platform='cli'), 'sent')
+        os.environ['STICKERS_PLATFORMS'] = ''
+        self.assertEqual(self.plugin.send_tag('done', chat_id='1'), 'sent')   # empty = default telegram
+        os.environ['STICKERS_PLATFORMS'] = 'none'
+        self.assertEqual(self.reply('ok [[sticker:done]]', session='s-none'), 'ok')   # replies too
+        self.assertEqual(len(self.sent()), 3)
+
+    def test_send_tag_thread(self):
+        self.plugin.send_tag('done', chat_id='-100', thread_id='7')
+        self.assertEqual(self.sent()[0]['params']['message_thread_id'], '7')
+        self.tg.calls.clear()
+        self.plugin.send_tag('done', chat_id='-100')
+        self.assertNotIn('message_thread_id', self.sent()[0]['params'])
 
 
 if __name__ == '__main__':

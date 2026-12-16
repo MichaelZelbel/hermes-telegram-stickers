@@ -5,10 +5,10 @@ The agent ends a reply with a tag such as [[sticker:done]]. Just before the repl
 plugin sends the matching sticker through your Telegram bot and removes the tag, so the person
 sees the sticker and the words, never the tag.
 
-Inside Godspeed Mission Control (its godspeed-reply plugin is loaded) this plugin does not register a
-competing reply transformer: Hermes keeps only the first replacement, so it adds a step named
-NAME to the bus module godspeed_reply_steps_v1 instead, and godspeed-reply runs it. Other plugins
-send a sticker with send_tag(). README.md has both.
+Inside Godspeed Mission Control (its godspeed-reply plugin is loaded) Hermes keeps only the first
+reply replacement, so this plugin always adds a step named NAME to the bus module
+godspeed_reply_steps_v1, which godspeed-reply runs. It still registers a reply transformer, which
+stands aside while godspeed-reply runs the step. Other plugins send a sticker with send_tag(). README.md has both.
 
 Install and setup: README.md next to this file. Settings, all optional, set with
 `hermes plugins config hermes-telegram-stickers` (kept under plugins.entries.<id>.settings in
@@ -19,7 +19,7 @@ when the setting is empty.
              sticker set (the part after t.me/addstickers/).      (legacy: STICKERS_SET)
   tags       Your own tags for your own set: "yay=🎉,hmm=🤔". Replaces the built-in tags below.
                                                                     (legacy: STICKERS_TAGS)
-  platforms  Where a tag sends a sticker. Default "telegram". On every other platform the tag
+  platforms  Where a tag sends a sticker. Default "telegram"; "none" sends nowhere. On every other platform the tag
              is only removed. A list in config.yaml works too: [telegram, cron].
                                                                     (legacy: STICKERS_PLATFORMS)
   chat       Always send to this chat id instead of the chat being answered.
@@ -37,6 +37,7 @@ import logging
 import os
 import re
 import sys
+import time
 import types
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,12 @@ _warned: set[str] = set()
 # session id -> the Telegram user that session is answering, from pre_llm_call. Used when the
 # gateway's own record of the chat is out of reach (Hermes's plugins.isolation: host).
 _people: dict[str, str] = {}
+# (session id, tag) -> when its sticker was last sent. godspeed-reply may run the steps more than
+# once for one reply (its own hook, and the charm and coach plugins through its bus), and Hermes
+# passes no turn id, so the same tag in the same session within DEDUPE_SECONDS is sent once.
+_recent: dict[tuple, float] = {}
+DEDUPE_SECONDS = 30
+_ctx = None  # the context register() was given, to ask has_plugin at call time
 
 
 def _warn_once(key: str, message: str, *args) -> None:
@@ -137,8 +144,16 @@ def tags() -> dict:
 
 
 def send_platforms() -> set:
+    """The platforms a sticker is sent on; '*' means all. The value 'none' means nowhere (an empty
+    value means the default, telegram)."""
     raw = sender.setting('STICKERS_PLATFORMS', 'telegram')
-    return {p.strip().lower() for p in raw.split(',') if p.strip()}
+    found = {p.strip().lower() for p in raw.split(',') if p.strip()}
+    return set() if 'none' in found else found
+
+
+def _platform_allowed(platform) -> bool:
+    platforms = send_platforms()
+    return '*' in platforms or (platform or '').lower() in platforms
 
 
 FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
@@ -228,7 +243,14 @@ def explain(outcome: str, tag: str) -> str | None:
 def register(ctx):
     ctx.register_hook('pre_llm_call', on_pre_llm_call)
     ctx.register_hook('transform_llm_output', on_transform_llm_output)
+    global _ctx
+    _ctx = ctx
     _add_step()
+    try:
+        if callable(getattr(ctx, 'on_unload', None)):
+            ctx.on_unload(_remove_step)
+    except Exception:  # noqa: BLE001
+        pass
     # ctx.get_config reads the settings of whichever agent is active at the moment of the call, so
     # one reader serves every agent in the process.
     sender.use_config(getattr(ctx, 'get_config', None))
@@ -267,9 +289,47 @@ def _bus():
 
 
 def reply_plugin_loaded() -> bool:
-    """True when godspeed-reply runs the reply steps in this process. Asked at call time, so the
-    order the plugins loaded in does not matter. godspeed-reply sets a callable add_step on the bus."""
-    return callable(getattr(_bus(), 'add_step', None))
+    """True when godspeed-reply runs the reply steps. Asked at call time, so the order the plugins
+    loaded in does not matter. godspeed-reply sets a callable add_step on the bus when its module is
+    imported, which does not prove its register() worked or that it belongs to this Hermes profile;
+    so, where the context offers has_plugin (current Hermes), it must also say it is loaded. Older
+    Hermes has no has_plugin: the bus alone decides."""
+    try:
+        if not callable(getattr(_bus(), 'add_step', None)):
+            return False
+        has_plugin = getattr(_ctx, 'has_plugin', None)
+        if callable(has_plugin):
+            try:
+                return bool(has_plugin('godspeed-reply'))
+            except Exception:  # noqa: BLE001
+                return True
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _remove_step() -> None:
+    """On unload: take this module's step off the bus, if the entry is still ours."""
+    try:
+        bus = _bus()
+        if bus is not None and isinstance(getattr(bus, 'STEPS', None), list):
+            bus.STEPS[:] = [s for s in bus.STEPS if not (s[0] == NAME and s[1] is step)]
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _already_sent(session_id, tag) -> bool:
+    """True when this tag was sent for this session in the last DEDUPE_SECONDS; else records it."""
+    now = time.monotonic()
+    for key in [k for k, t in _recent.items() if now - t > DEDUPE_SECONDS]:
+        del _recent[key]
+    key = (str(session_id), tag)
+    if key in _recent:
+        return True
+    _recent[key] = now
+    while len(_recent) > 500:
+        _recent.pop(next(iter(_recent)))
+    return False
 
 
 def _add_step() -> None:
@@ -305,24 +365,29 @@ def step(text, **hook):
         return None
 
 
-def send_tag(tag, *, platform='telegram', session_id='', chat_id=None,
+def send_tag(tag, *, platform='telegram', session_id='', chat_id=None, thread_id=None,
              silent=False) -> str:
     """For other plugins: send the current set's sticker for a known tag. Returns what sender.send
     returns ('sent', 'no-token', 'no-chat', 'unknown-chat', 'no-such-set: ...', 'no-such-sticker',
-    'ambiguous', 'refused: ...', 'failed: ...'), or 'unknown-tag' / 'no-such-set: not published yet'.
+    'ambiguous', 'refused: ...', 'failed: ...'), or 'unknown-tag', 'off: platforms setting' or 'no-such-set: ... not published yet'.
     chat_id sends to that chat; without it the chat is chosen as for a reply (sticker_sender.
-    target_chat, using the person session_id is answering). Sends whatever the platforms setting
-    says. silent=True sends it without a notification (disable_notification); by default the
+    target_chat, using the person session_id is answering).
+    thread_id is the forum topic, used with chat_id. Sends nothing, and says 'off: platforms setting', when the
+    platforms setting does not include `platform` (as replies, '*' means all; 'none' means nowhere).
+    silent=True sends it without a notification (disable_notification); by default the
     sticker notifies. Never raises."""
     try:
         name = str(tag or '').strip().lower()
         known = tags()
         if name not in known:
             return 'unknown-tag'
+        if not _platform_allowed(platform):
+            return 'off: platforms setting'
         if unpublished():
             return 'no-such-set: the %s set is not published yet' % chosen()
         return sender.send(sticker_set(), known[name], person=_people.get(str(session_id), ''),
-                           platform=platform, chat_id=chat_id, silent=bool(silent))
+                           platform=platform, chat_id=chat_id, silent=bool(silent),
+                           thread_id=thread_id)
     except Exception as exc:  # noqa: BLE001
         return 'failed: %s' % exc
 
@@ -340,9 +405,10 @@ def _process(response_text, platform, session_id):
                                NAME, tag, ', '.join(known))
         wanted = next((t for t in found if t in known), None)
         if wanted:
-            platforms = send_platforms()
-            if '*' in platforms or (platform or '').lower() in platforms:
-                if unpublished():
+            if _platform_allowed(platform):
+                if _already_sent(session_id, wanted):
+                    logger.info('%s: %s already sent for this reply', NAME, wanted)
+                elif unpublished():
                     _warn_once('unpublished', '%s: the %s set is not published yet, so no sticker '
                                'was sent. Pick another with the set setting (hermes plugins config %s).',
                                NAME, chosen(), NAME)

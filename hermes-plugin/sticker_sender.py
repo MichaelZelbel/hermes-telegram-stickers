@@ -234,12 +234,12 @@ def _remember_failure(key, message: str, refresh: bool) -> None:
 
 
 def send(set_name: str, emoji: str, person: str = '', platform: str = '', chat_id=None,
-         silent: bool = True) -> str:
-    """Send the sticker carrying `emoji` from `set_name`, silently. Returns a short outcome
+         silent: bool = True, thread_id=None) -> str:
+    """Send the sticker carrying `emoji` from `set_name` (by default without a notification, see `silent`). Returns a short outcome
     ('sent', 'no-token', 'no-chat', 'unknown-chat', 'no-such-set: ...', 'no-such-sticker',
     'ambiguous', 'refused: ...', 'failed: ...'); never raises and never includes the bot token.
     `platform` is the platform of the turn being answered. `chat_id`, when given, is the chat to
-    send to and replaces the usual choice (target_chat). `silent` (the default) sends with
+    send to and replaces the usual choice (target_chat). `thread_id` is the forum topic, used only with `chat_id`. `silent` (the default) sends with
     disable_notification; False leaves the key out so the phone buzzes. The whole call stays within BUDGET."""
     started = time.monotonic()
 
@@ -250,7 +250,7 @@ def send(set_name: str, emoji: str, person: str = '', platform: str = '', chat_i
     if not token:
         return 'no-token'
     if chat_id not in (None, ''):
-        chat, thread = str(chat_id).strip(), ''
+        chat, thread = str(chat_id).strip(), str(thread_id or '').strip()
     else:
         chat, thread = target_chat(person, platform)
     if not chat:

@@ -27,7 +27,7 @@ config_schema:
   platforms:
     type: str
     label: "Platforms"
-    description: "Where a tag sends a sticker, comma separated. Empty means telegram. Add cron if scheduled jobs deliver to Telegram, or use * for everywhere."
+    description: "Where a tag sends a sticker, comma separated. Empty means telegram, none sends nowhere. Add cron if scheduled jobs deliver to Telegram, or use * for everywhere."
   chat:
     type: str
     label: "Fixed chat id"
