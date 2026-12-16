@@ -8,11 +8,17 @@ words, never the tag.
 ## Install
 
 You need Hermes 0.21.7 or newer (tested on 0.21.7 and 1.0.0), with a gateway that already talks to you on Telegram.
+The plugin is in the [Hermes plugin store](https://hermesagent.com/marketplace/hermes-telegram-stickers),
+so it installs by name:
 
 ```sh
-hermes plugins install MichaelZelbel/hermes-telegram-stickers/hermes-plugin --enable
+hermes plugins install hermes-telegram-stickers --enable
 hermes gateway restart
 ```
+
+That installs the version the store reviewed, and `hermes plugins update hermes-telegram-stickers`
+brings the next reviewed one. To run the newest code from this repository instead, install it by
+its address: `hermes plugins install MichaelZelbel/hermes-telegram-stickers/hermes-plugin --enable`.
 
 Or by hand: copy this folder to `~/.hermes/plugins/hermes-telegram-stickers`, then run
 `hermes plugins enable hermes-telegram-stickers` and `hermes gateway restart`. Hermes only loads

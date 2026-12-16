@@ -86,10 +86,11 @@ Add them: https://t.me/addstickers/mochi_by_GodspeedStickersBot
 
 ## Let your Hermes bot send them
 
-Install the plugin and restart the gateway:
+The plugin is in the [Hermes plugin store](https://hermesagent.com/marketplace/hermes-telegram-stickers).
+Install it by name and restart the gateway:
 
 ```sh
-hermes plugins install MichaelZelbel/hermes-telegram-stickers/hermes-plugin --enable
+hermes plugins install hermes-telegram-stickers --enable
 hermes gateway restart
 ```
 

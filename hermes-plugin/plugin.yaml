@@ -1,5 +1,5 @@
 name: hermes-telegram-stickers
-version: "2.1.1"
+version: "2.1.2"
 description: "Your agent ends a reply with a sticker tag such as sticker:done, and the person gets a Telegram sticker instead of the tag."
 author: hermes-telegram-stickers (https://github.com/MichaelZelbel/hermes-telegram-stickers)
 homepage: https://github.com/MichaelZelbel/hermes-telegram-stickers
