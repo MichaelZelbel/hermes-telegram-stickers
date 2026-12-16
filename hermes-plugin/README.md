@@ -68,6 +68,32 @@ Every tag and what it means is listed in the [main README](../README.md#the-tags
 - With streaming switched on, the tag can show for a moment until Hermes replaces the message
   with the final text.
 
+## For other plugin authors
+
+Inside Godspeed Mission Control the plugin `godspeed-reply` is the only one that changes a reply,
+because Hermes keeps just the first replacement when several plugins register
+`transform_llm_output`. So when `godspeed-reply` is loaded, this plugin's hook does nothing (it
+checks at the moment of each reply, so load order does not matter) and the plugin adds a step
+named `hermes-telegram-stickers` to the `godspeed_reply_steps_v1` bus instead, once, replacing any
+entry of that name. The step is `step(text, **hook)` with `hook` carrying `session_id`,
+`platform`, `model` and `turn_id`. It sends the first known tag's sticker, removes every tag, and
+never returns an empty reply. Without `godspeed-reply`, nothing changes.
+
+To send a sticker from your own plugin, find this module (a module in `sys.modules` whose `NAME`
+is `hermes-telegram-stickers` and which has a callable `strip_tags`) and call:
+
+```python
+send_tag(tag, *, platform='telegram', session_id='', chat_id=None, silent=False) -> str
+```
+
+It sends the current set's sticker for a known tag, for example `copy` beside a yes/no question or
+`morning` with a morning brief. With `silent=True` the sticker goes out without a notification, so a sticker sent just before a question does not make the phone buzz twice. With `chat_id` it goes to that chat. Without it, the chat is chosen
+as for a reply: the `chat` setting, else the chat being answered, else the person `session_id` is
+answering, else (off Telegram) the home channel. It returns the same words as the sender
+(`sent`, `no-token`, `no-chat`, `unknown-chat`, `no-such-set: ...`, `no-such-sticker`, `ambiguous`,
+`refused: ...`, `failed: ...`), `unknown-tag` for a tag the plugin does not know, and
+`no-such-set: ...` for a set that is not published. It never raises.
+
 ## Settings
 
 All optional. Run `hermes plugins config hermes-telegram-stickers`, change what you want, and

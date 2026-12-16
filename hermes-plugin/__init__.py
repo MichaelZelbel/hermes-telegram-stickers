@@ -5,6 +5,11 @@ The agent ends a reply with a tag such as [[sticker:done]]. Just before the repl
 plugin sends the matching sticker through your Telegram bot and removes the tag, so the person
 sees the sticker and the words, never the tag.
 
+Inside Godspeed Mission Control (its godspeed-reply plugin is loaded) this plugin does not register a
+competing reply transformer: Hermes keeps only the first replacement, so it adds a step named
+NAME to the bus module godspeed_reply_steps_v1 instead, and godspeed-reply runs it. Other plugins
+send a sticker with send_tag(). README.md has both.
+
 Install and setup: README.md next to this file. Settings, all optional, set with
 `hermes plugins config hermes-telegram-stickers` (kept under plugins.entries.<id>.settings in
 config.yaml). Versions before 2.1 read them from the environment; those STICKERS_* names still work
@@ -31,6 +36,8 @@ import importlib.util
 import logging
 import os
 import re
+import sys
+import types
 
 logger = logging.getLogger(__name__)
 
@@ -221,6 +228,7 @@ def explain(outcome: str, tag: str) -> str | None:
 def register(ctx):
     ctx.register_hook('pre_llm_call', on_pre_llm_call)
     ctx.register_hook('transform_llm_output', on_transform_llm_output)
+    _add_step()
     # ctx.get_config reads the settings of whichever agent is active at the moment of the call, so
     # one reader serves every agent in the process.
     sender.use_config(getattr(ctx, 'get_config', None))
@@ -251,9 +259,75 @@ def on_pre_llm_call(session_id: str = '', platform: str = '', sender_id: str = '
     return None
 
 
+BUS = 'godspeed_reply_steps_v1'
+
+
+def _bus():
+    return sys.modules.get(BUS)
+
+
+def reply_plugin_loaded() -> bool:
+    """True when godspeed-reply runs the reply steps in this process. Asked at call time, so the
+    order the plugins loaded in does not matter. godspeed-reply sets a callable add_step on the bus."""
+    return callable(getattr(_bus(), 'add_step', None))
+
+
+def _add_step() -> None:
+    """Add this plugin's step to godspeed-reply's bus, once: a second call replaces the entry."""
+    bus = sys.modules.setdefault(BUS, types.ModuleType(BUS))
+    bus.__dict__.setdefault('STEPS', [])
+    add = getattr(bus, 'add_step', None)
+    if callable(add):
+        try:
+            add(NAME, step)
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('%s: godspeed-reply add_step failed (%s), adding the step directly', NAME, exc)
+    bus.STEPS[:] = [s for s in bus.STEPS if s[0] != NAME] + [(NAME, step)]
+
+
 def on_transform_llm_output(response_text: str = '', platform: str = '', session_id: str = '',
                             **_):
-    """Send the first known sticker tag's sticker, and return the reply with every tag removed."""
+    """Send the first known sticker tag's sticker, and return the reply with every tag removed.
+    Does nothing when godspeed-reply is loaded: its step (below) does the same work there."""
+    if reply_plugin_loaded():
+        return None
+    return _process(response_text, platform, session_id)
+
+
+def step(text, **hook):
+    """The step for godspeed-reply's bus: the same work as the hook, with the text the steps
+    before it made. Never raises."""
+    try:
+        return _process(text, hook.get('platform') or '', hook.get('session_id') or '')
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('%s: %s', NAME, exc)
+        return None
+
+
+def send_tag(tag, *, platform='telegram', session_id='', chat_id=None,
+             silent=False) -> str:
+    """For other plugins: send the current set's sticker for a known tag. Returns what sender.send
+    returns ('sent', 'no-token', 'no-chat', 'unknown-chat', 'no-such-set: ...', 'no-such-sticker',
+    'ambiguous', 'refused: ...', 'failed: ...'), or 'unknown-tag' / 'no-such-set: not published yet'.
+    chat_id sends to that chat; without it the chat is chosen as for a reply (sticker_sender.
+    target_chat, using the person session_id is answering). Sends whatever the platforms setting
+    says. silent=True sends it without a notification (disable_notification); by default the
+    sticker notifies. Never raises."""
+    try:
+        name = str(tag or '').strip().lower()
+        known = tags()
+        if name not in known:
+            return 'unknown-tag'
+        if unpublished():
+            return 'no-such-set: the %s set is not published yet' % chosen()
+        return sender.send(sticker_set(), known[name], person=_people.get(str(session_id), ''),
+                           platform=platform, chat_id=chat_id, silent=bool(silent))
+    except Exception as exc:  # noqa: BLE001
+        return 'failed: %s' % exc
+
+
+def _process(response_text, platform, session_id):
     text = response_text or ''
     found = find_tags(text)
     if not found:

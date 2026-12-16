@@ -57,6 +57,7 @@ ENV_KEYS = ('TELEGRAM_BOT_TOKEN', 'TELEGRAM_HOME_CHANNEL', 'TELEGRAM_HOME_CHANNE
             'STICKERS_CHAT', 'STICKERS_API_BASE', 'HERMES_HOME', 'HERMES_SESSION_PLATFORM',
             'HERMES_SESSION_CHAT_ID', 'HERMES_SESSION_THREAD_ID')
 
+BUS = 'godspeed_reply_steps_v1'
 _loaded = 0
 
 
@@ -110,11 +111,15 @@ class PluginTest(unittest.TestCase):
                     'STICKERS_API_BASE': self.base})
         self.env = mock.patch.dict(os.environ, env, clear=True)
         self.env.start()
+        self.bus_patch = mock.patch.dict(sys.modules)   # each test gets its own reply-steps bus
+        self.bus_patch.start()
+        sys.modules.pop(BUS, None)
         self.plugin = load_plugin()
         self.ctx = FakeContext()
         self.plugin.register(self.ctx)
 
     def tearDown(self):
+        self.bus_patch.stop()
         self.env.stop()
         self.home.cleanup()
 
@@ -561,6 +566,103 @@ class PluginTest(unittest.TestCase):
             self.assertEqual(sender.insecure_api_base(), '', base)
         os.environ['STICKERS_API_BASE'] = 'http://10.0.0.5:8081'
         self.assertEqual(sender.insecure_api_base(), 'http://10.0.0.5:8081')
+
+    # -- composing with godspeed-reply, and send_tag for other plugins ----------------------------
+    def reply_plugin(self):
+        """What godspeed-reply does when it loads: the bus module, its STEPS and a callable add_step
+        that replaces by name."""
+        import types
+        bus = sys.modules.setdefault(BUS, types.ModuleType(BUS))
+        bus.__dict__.setdefault('STEPS', [])
+
+        def add_step(name, fn):
+            bus.STEPS[:] = [s for s in bus.STEPS if s[0] != name] + [(name, fn)]
+        bus.add_step = add_step
+        return bus
+
+    def mine(self):
+        return [fn for name, fn in sys.modules[BUS].STEPS if name == 'hermes-telegram-stickers']
+
+    def run_step(self, text, platform='telegram', session='s1'):
+        self.turn_starts(session, '424242')
+        return self.mine()[0](text, session_id=session, platform=platform, model='m', turn_id='1')
+
+    def test_hook_defers_to_godspeed_reply(self):
+        self.reply_plugin()
+        self.assertIsNone(self.reply('ok [[sticker:done]]'))
+        self.assertEqual(self.sent(), [])
+
+    def test_step_sends_once_and_strips(self):
+        self.reply_plugin()
+        self.plugin.register(self.ctx)
+        out = self.run_step('All set.\n\n[[sticker:done]]')
+        self.assertEqual(out, 'All set.')
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.sent()[0]['params']['chat_id'], '424242')
+
+    def test_step_keeps_a_tag_only_reply_non_empty_and_leaves_plain_text_alone(self):
+        self.assertEqual(self.run_step('[[sticker:done]]'), EMOJI[POSES.index('done')])
+        self.assertIsNone(self.run_step('no tag here'))
+
+    def test_step_never_raises_and_respects_platforms(self):
+        self.assertIsNone(self.mine()[0](None, platform=None))
+        self.assertEqual(self.run_step('hi [[sticker:done]]', platform='cli'), 'hi')
+        self.assertEqual(self.sent(), [])
+
+    def test_without_godspeed_reply_the_hook_works_as_before(self):
+        self.assertEqual(self.reply('ok [[sticker:done]]'), 'ok')
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_register_twice_leaves_one_step(self):
+        self.plugin.register(self.ctx)
+        self.plugin.register(self.ctx)
+        self.assertEqual(len(self.mine()), 1)
+        self.reply_plugin()
+        self.plugin.register(self.ctx)
+        self.assertEqual(len(self.mine()), 1)
+
+    def test_load_order_this_plugin_first(self):
+        # setUp already registered us and created the bus; godspeed-reply then arrives
+        self.assertEqual(len(self.mine()), 1)
+        self.reply_plugin()
+        self.assertEqual(len(self.mine()), 1)               # the step is still there
+        self.assertIsNone(self.reply('ok [[sticker:done]]'))  # and the hook now defers
+
+    def test_load_order_godspeed_reply_first(self):
+        sys.modules.pop(BUS, None)
+        self.reply_plugin()
+        self.plugin.register(FakeContext())
+        self.assertEqual(len(self.mine()), 1)
+        self.assertIsNone(self.reply('ok [[sticker:done]]'))
+
+    def test_send_tag_to_a_given_chat(self):
+        self.assertEqual(self.plugin.send_tag('copy', chat_id='-100777'), 'sent')
+        self.assertEqual(self.sent()[0]['params']['chat_id'], '-100777')
+        self.assertEqual(self.sent()[0]['params']['sticker'], self.tg.file_id(TOKEN, SET, POSES.index('copy')))
+
+    def test_send_tag_without_chat_picks_the_chat_like_a_reply(self):
+        self.turn_starts('s-anna', '555')
+        self.assertEqual(self.plugin.send_tag('Morning', session_id='s-anna'), 'sent')
+        self.assertEqual(self.sent()[0]['params']['chat_id'], '555')
+        self.tg.calls.clear()
+        self.assertEqual(self.plugin.send_tag('morning', platform='cron'), 'sent')   # home channel
+        self.assertEqual(self.sent()[0]['params']['chat_id'], '424242')
+        self.assertEqual(self.plugin.send_tag('morning'), 'unknown-chat')
+
+    def test_send_tag_notification_only_when_not_silent(self):
+        self.plugin.send_tag('copy', chat_id='1')
+        self.assertNotIn('disable_notification', self.sent()[0]['params'])
+        self.tg.calls.clear()
+        self.plugin.send_tag('copy', chat_id='1', silent=True)
+        self.assertTrue(self.sent()[0]['params']['disable_notification'])
+
+    def test_send_tag_unknown_tag_and_unpublished_set(self):
+        self.assertEqual(self.plugin.send_tag('nonsense', chat_id='1'), 'unknown-tag')
+        self.assertEqual(self.plugin.send_tag(None), 'unknown-tag')
+        self.assertEqual(self.sent(), [])
+        os.environ['STICKERS_SET'] = 'x_by_<bot>'
+        self.assertTrue(self.plugin.send_tag('done', chat_id='1').startswith('no-such-set'))
+        self.assertEqual(self.sent(), [])
 
 
 if __name__ == '__main__':
